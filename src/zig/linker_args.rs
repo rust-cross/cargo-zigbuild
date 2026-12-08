@@ -126,6 +126,10 @@ pub(crate) fn filter_linker_arg(
         return FilteredArg::Skip;
     }
     if target_info.is_windows_gnu() {
+        // Zig's ARM64 Windows linker needs an explicit library for Rust's unwind runtime.
+        if target_info.is_aarch64() && arg == "--unwindlib=libunwind" {
+            return FilteredArg::Keep(vec!["-lunwind".to_string()]);
+        }
         #[allow(clippy::if_same_then_else)]
         if arg == "-lgcc_eh"
             && ((zig_version.major, zig_version.minor) < (0, 14) || target_info.is_i686())
@@ -533,6 +537,29 @@ mod tests {
             run_filter_one("-export-dynamic", linux, (13, 0)),
             vec!["-export-dynamic"]
         );
+    }
+
+    #[test]
+    fn test_filter_windows_arm64_unwind_library() {
+        let windows_arm64 = Some("aarch64-windows-gnu");
+        let option = "--unwindlib=libunwind";
+        assert_eq!(
+            run_filter_one(option, windows_arm64, (17, 1)),
+            vec!["-lunwind"]
+        );
+        for target in [
+            "aarch64-linux-gnu",
+            "aarch64-windows-msvc",
+            "x86_64-windows-gnu",
+        ] {
+            assert_eq!(run_filter_one(option, Some(target), (17, 1)), vec![option]);
+        }
+        for unchanged in ["--unwindlib=none", "-lunwind"] {
+            assert_eq!(
+                run_filter_one(unchanged, windows_arm64, (17, 1)),
+                vec![unchanged]
+            );
+        }
     }
 
     #[test]
