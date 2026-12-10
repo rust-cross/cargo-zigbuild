@@ -268,6 +268,12 @@ jobs:
         run: |
           cargo run zigbuild --target x86_64-pc-windows-gnu
           cargo run zigbuild --target x86_64-pc-windows-gnu --manifest-path tests/hello-windows/Cargo.toml
+      - name: Windows - Test gnullvm build
+        if: ${{ matrix.zig == '0.17.0' }}
+        run: |
+          rustup target add x86_64-pc-windows-gnullvm aarch64-pc-windows-gnullvm
+          cargo run zigbuild --target x86_64-pc-windows-gnullvm
+          cargo run zigbuild --target aarch64-pc-windows-gnullvm
       - name: Windows - Test build curl
         if: matrix.os == 'windows-latest'
         run: |
