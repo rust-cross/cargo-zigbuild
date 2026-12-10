@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Prepares an Amp orb to build and test cargo-zigbuild: stable Rust with the
+# cross targets CI uses, a pinned Zig, libclang for bindgen, and a warm debug
+# build.
+set -euo pipefail
+
+ZIG_VERSION=0.17.1
+RUST_TARGETS=(
+  aarch64-unknown-linux-gnu
+  x86_64-unknown-linux-gnu
+  i686-unknown-linux-gnu
+  arm-unknown-linux-gnueabihf
+  armv7-unknown-linux-gnueabihf
+  aarch64-unknown-linux-musl
+  aarch64-apple-darwin
+  x86_64-apple-darwin
+  x86_64-pc-windows-gnu
+)
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$repo_root"
+
+step() {
+  local name=$1
+  shift
+  local start=$SECONDS
+  echo "==> $name"
+  "$@"
+  echo "<== $name ($((SECONDS - start))s)"
+}
+
+install_libclang() {
+  # bindgen loads libclang at runtime and needs clang's builtin headers; the
+  # full libclang-dev adds ~300 MB of static libraries it never uses.
+  local packages=(libclang1-19 libclang-common-19-dev)
+  if dpkg -s "${packages[@]}" >/dev/null 2>&1; then
+    return
+  fi
+  sudo apt-get update -qq
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${packages[@]}"
+}
+
+install_rust() {
+  if ! command -v rustup >/dev/null 2>&1 && [ ! -x "$HOME/.cargo/bin/rustup" ]; then
+    curl --proto '=https' --tlsv1.2 -sSf --compressed https://sh.rustup.rs |
+      sh -s -- -y --profile minimal --default-toolchain stable --no-modify-path
+  fi
+  # rustup adds ~/.cargo/bin to PATH only through shell profiles, so link the
+  # proxies into ~/.local/bin, which login shells already put on PATH.
+  mkdir -p "$HOME/.local/bin"
+  for bin in rustup cargo rustc rustfmt cargo-fmt cargo-clippy clippy-driver rustdoc rust-gdb rust-lldb; do
+    ln -sf "$HOME/.cargo/bin/rustup" "$HOME/.local/bin/$bin"
+  done
+  export PATH="$HOME/.local/bin:$PATH"
+  rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update
+  rustup default stable
+  rustup target add --toolchain stable "${RUST_TARGETS[@]}"
+}
+
+install_zig() {
+  local dir="$HOME/.local/zig-$ZIG_VERSION"
+  if [ ! -x "$dir/zig" ]; then
+    local tarball="zig-x86_64-linux-$ZIG_VERSION.tar.xz"
+    local sha
+    sha="$(curl -fsSL --compressed https://ziglang.org/download/index.json |
+      jq -r --arg v "$ZIG_VERSION" '.[$v]["x86_64-linux"].shasum')"
+    local tmp
+    tmp="$(mktemp -d)"
+    curl -fsSL --compressed -o "$tmp/$tarball" "https://ziglang.org/download/$ZIG_VERSION/$tarball"
+    echo "$sha  $tmp/$tarball" | sha256sum -c -
+    mkdir -p "$dir"
+    tar -xJf "$tmp/$tarball" -C "$dir" --strip-components=1
+    rm -rf "$tmp"
+  fi
+  ln -sfn "$dir/zig" "$HOME/.local/bin/zig"
+}
+
+warm_build() {
+  cargo fetch --locked
+  cargo build --locked --all-targets
+}
+
+step "libclang" install_libclang
+step "Rust toolchain" install_rust
+step "Zig $ZIG_VERSION" install_zig
+step "Cargo build" warm_build

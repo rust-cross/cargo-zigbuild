@@ -1,3 +1,4 @@
 target/
 
 tests/zstd-rs
+.amp/portals/*
