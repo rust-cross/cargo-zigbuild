@@ -126,6 +126,11 @@ pub(crate) fn filter_linker_arg(
         return FilteredArg::Skip;
     }
     if target_info.is_windows_gnu() {
+        // rustc's gnullvm targets select libunwind with a clang driver option that zig cc
+        // ignores. The GCC-flavored windows-gnu targets never pass it.
+        if arg == "--unwindlib=libunwind" {
+            return FilteredArg::Keep(vec!["-lunwind".to_string()]);
+        }
         #[allow(clippy::if_same_then_else)]
         if arg == "-lgcc_eh"
             && ((zig_version.major, zig_version.minor) < (0, 14) || target_info.is_i686())
@@ -533,6 +538,30 @@ mod tests {
             run_filter_one("-export-dynamic", linux, (13, 0)),
             vec!["-export-dynamic"]
         );
+    }
+
+    #[test]
+    fn test_filter_windows_gnu_unwind_library() {
+        let option = "--unwindlib=libunwind";
+        for target in [
+            "aarch64-windows-gnu",
+            "x86_64-windows-gnu",
+            "i686-windows-gnu",
+        ] {
+            assert_eq!(
+                run_filter_one(option, Some(target), (17, 1)),
+                vec!["-lunwind"]
+            );
+        }
+        for target in ["aarch64-linux-gnu", "aarch64-windows-msvc"] {
+            assert_eq!(run_filter_one(option, Some(target), (17, 1)), vec![option]);
+        }
+        for unchanged in ["--unwindlib=none", "-lunwind"] {
+            assert_eq!(
+                run_filter_one(unchanged, Some("x86_64-windows-gnu"), (17, 1)),
+                vec![unchanged]
+            );
+        }
     }
 
     #[test]
