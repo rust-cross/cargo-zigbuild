@@ -107,6 +107,12 @@ jobs:
           cargo run zigbuild --manifest-path tests/bindgen-exhaustive/Cargo.toml --target aarch64-unknown-linux-gnu
           cargo run zigbuild --manifest-path tests/bindgen-exhaustive/Cargo.toml --target x86_64-pc-windows-gnu
           cargo run zigbuild --manifest-path tests/bindgen-exhaustive/Cargo.toml --target aarch64-apple-darwin
+      # Git for Windows 2.56.1.windows.2 stopped shipping unzip, which
+      # install-action needs to extract Windows release archives.
+      - name: Install unzip (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: command -v unzip || choco install unzip -y --no-progress
       - name: Install x86-instruction-set-analyzer
         uses: taiki-e/install-action@v2.87.27
         with:
