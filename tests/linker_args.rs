@@ -295,3 +295,31 @@ fn list_pair_crosses_response_file_boundary() {
         }
     }
 }
+
+#[test]
+fn separate_undefined_symbol_in_both_argument_paths() {
+    let args: Vec<String> = [
+        "-nodefaultlibs",
+        "-u",
+        "__llvm_profile_runtime",
+        "-o",
+        "output",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    let expected = [
+        "-nodefaultlibs",
+        "-Wl,-u,__llvm_profile_runtime",
+        "-o",
+        "output",
+    ];
+    // The pair may also straddle the end of a response file.
+    for range in [None, Some(0..args.len()), Some(0..2)] {
+        assert_eq!(
+            filter_args(&args, "0.15.2", range.clone(), "x86_64-unknown-linux-gnu"),
+            expected,
+            "range={range:?}"
+        );
+    }
+}

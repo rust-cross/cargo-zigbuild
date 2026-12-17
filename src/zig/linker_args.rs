@@ -8,6 +8,8 @@ pub(crate) enum FilteredArg {
     KeepWithNext,
     Skip,
     SkipWithNext,
+    /// Drop this `-u` and pass its following symbol operand as `-Wl,-u,SYM`.
+    UndefinedWithNext,
 }
 
 /// Keep option/operand handling consistent across command-line and response-file args.
@@ -22,6 +24,7 @@ enum NextArg {
     Filter,
     Keep,
     Skip,
+    Undefined,
 }
 
 impl LinkerArgFilter {
@@ -35,6 +38,7 @@ impl LinkerArgFilter {
         match std::mem::take(&mut self.next) {
             NextArg::Keep => return vec![arg.to_owned()],
             NextArg::Skip => return vec![],
+            NextArg::Undefined => return vec![format!("-Wl,-u,{arg}")],
             NextArg::Filter => {}
         }
         match filter_linker_arg(arg, rustc_ver, zig_version, target_info) {
@@ -46,6 +50,10 @@ impl LinkerArgFilter {
             FilteredArg::Skip => vec![],
             FilteredArg::SkipWithNext => {
                 self.next = NextArg::Skip;
+                vec![]
+            }
+            FilteredArg::UndefinedWithNext => {
+                self.next = NextArg::Undefined;
                 vec![]
             }
         }
@@ -118,6 +126,11 @@ pub(crate) fn filter_linker_arg(
         // accepts the synonymous `-u SYM`; used e.g. by cargo-auditable
         // https://github.com/rust-cross/cargo-zigbuild/issues/162
         return FilteredArg::Keep(vec![format!("-Wl,-u,{sym}")]);
+    } else if arg == "-u" {
+        // zig cc doesn't know the separate `-u SYM` form and takes SYM for an
+        // input file; rustc passes `-u __llvm_profile_runtime` with
+        // `-Cprofile-generate`
+        return FilteredArg::UndefinedWithNext;
     }
     if target_info.is_windows_gnu()
         && arg.ends_with(".rlib")
@@ -688,6 +701,19 @@ mod tests {
             (13, 0),
         );
         assert_eq!(result, vec!["-Wl,-undefined=dynamic_lookup"]);
+        // rustc passes `-u SYM` as two args with `-Cprofile-generate`
+        let result = run_filter(
+            &["-u", "__llvm_profile_runtime", "-o", "output"],
+            linux,
+            (13, 0),
+        );
+        assert_eq!(
+            result,
+            vec!["-Wl,-u,__llvm_profile_runtime", "-o", "output"]
+        );
+        // zig cc already accepts the joined form
+        let result = run_filter_one("-u__llvm_profile_runtime", linux, (13, 0));
+        assert_eq!(result, vec!["-u__llvm_profile_runtime"]);
     }
 
     #[test]
