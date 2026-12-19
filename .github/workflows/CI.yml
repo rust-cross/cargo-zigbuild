@@ -262,6 +262,15 @@ jobs:
           rustup target add aarch64-unknown-linux-musl
           cargo run zigbuild --target aarch64-unknown-linux-musl
           cargo run zigbuild --target aarch64-unknown-linux-musl --manifest-path tests/hello-rustls/Cargo.toml
+      - name: Linux - Test sanitizer target build
+        if: ${{ matrix.toolchain == 'nightly' }}
+        run: |
+          rustup target add x86_64-unknown-linux-gnuasan
+          cargo run zigbuild --target x86_64-unknown-linux-gnuasan --manifest-path tests/hello-rustls/Cargo.toml
+      - name: WASI - Test wasm32-wasip2 build
+        run: |
+          rustup target add wasm32-wasip2
+          cargo run zigbuild --target wasm32-wasip2 --manifest-path tests/libhello/Cargo.toml
       - name: NetBSD - Test build
         # zig ships NetBSD libc since 0.15
         if: ${{ matrix.zig != '0.11.0' }}
