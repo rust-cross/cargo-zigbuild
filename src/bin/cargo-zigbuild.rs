@@ -16,7 +16,7 @@ use clap::Parser;
 )]
 pub enum Opt {
     #[command(name = "zigbuild", aliases = &["build", "b"] )]
-    Build(Build),
+    Build(BuildArgs),
     #[command(name = "clippy")]
     Clippy(Clippy),
     #[command(name = "check", aliases = &["c"])]
@@ -35,6 +35,21 @@ pub enum Opt {
     Zig(Zig),
     #[command(external_subcommand)]
     External(Vec<OsString>),
+}
+
+/// Compile a local package and all of its dependencies using zig as the linker
+#[derive(Debug, clap::Args)]
+#[command(
+    after_help = "Run `cargo help build` for more detailed information.",
+    display_order = 1
+)]
+pub struct BuildArgs {
+    #[command(flatten)]
+    build: Build,
+
+    /// List the Rust target triples that cargo-zigbuild can translate for the installed Zig version
+    #[arg(long)]
+    list_target_mappings: bool,
 }
 
 fn cargo_global_arg_width(arg: &str) -> Option<usize> {
@@ -131,9 +146,13 @@ fn main() -> anyhow::Result<()> {
         }
         let opt = Opt::parse_from(normalize_global_cargo_args(argv));
         match opt {
-            Opt::Build(mut build) => {
-                build.enable_zig_ar = true;
-                build.execute()?
+            Opt::Build(mut args) => {
+                if args.list_target_mappings {
+                    Zig::print_target_mappings()?;
+                } else {
+                    args.build.enable_zig_ar = true;
+                    args.build.execute()?;
+                }
             }
             Opt::Clippy(mut clippy) => {
                 clippy.enable_zig_ar = true;
@@ -280,6 +299,18 @@ mod tests {
                 "input: {input:?}"
             );
         }
+    }
+
+    #[test]
+    fn clap_accepts_list_target_mappings() {
+        let parsed = Opt::try_parse_from(["cargo-zigbuild", "zigbuild", "--list-target-mappings"]);
+        assert!(matches!(
+            parsed,
+            Ok(Opt::Build(BuildArgs {
+                list_target_mappings: true,
+                ..
+            }))
+        ));
     }
 
     #[test]
