@@ -21,7 +21,8 @@ use crate::macos::{LIBCHARSET_TBD, LIBICONV_TBD};
 
 use super::locate::cache_dir;
 use super::wrapper::{
-    ZigWrapper, is_mingw_shell, prepare_zig_linker_with_cli_config, symlink_wrapper,
+    ZigWrapper, is_mingw_shell, parse_rust_target, prepare_zig_linker_with_cli_config,
+    symlink_wrapper,
 };
 use super::{Zig, has_system_dlltool};
 
@@ -607,7 +608,7 @@ impl Zig {
         fs::create_dir_all(&cmake)?;
 
         let toolchain_file = cmake.join(format!("{target}-toolchain.cmake"));
-        let triple: Triple = target.parse()?;
+        let triple = parse_rust_target(target)?;
         let os = triple.operating_system.to_string();
         let arch = triple.architecture.to_string();
         let (system_name, system_processor) = match (os.as_str(), arch.as_str()) {

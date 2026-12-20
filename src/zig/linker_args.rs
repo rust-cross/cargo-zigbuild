@@ -8,6 +8,8 @@ pub(crate) enum FilteredArg {
     KeepWithNext,
     Skip,
     SkipWithNext,
+    /// Drop this `-u` and pass its following symbol operand as `-Wl,-u,SYM`.
+    UndefinedWithNext,
 }
 
 /// Keep option/operand handling consistent across command-line and response-file args.
@@ -22,6 +24,7 @@ enum NextArg {
     Filter,
     Keep,
     Skip,
+    Undefined,
 }
 
 impl LinkerArgFilter {
@@ -35,6 +38,7 @@ impl LinkerArgFilter {
         match std::mem::take(&mut self.next) {
             NextArg::Keep => return vec![arg.to_owned()],
             NextArg::Skip => return vec![],
+            NextArg::Undefined => return vec![format!("-Wl,-u,{arg}")],
             NextArg::Filter => {}
         }
         match filter_linker_arg(arg, rustc_ver, zig_version, target_info) {
@@ -46,6 +50,10 @@ impl LinkerArgFilter {
             FilteredArg::Skip => vec![],
             FilteredArg::SkipWithNext => {
                 self.next = NextArg::Skip;
+                vec![]
+            }
+            FilteredArg::UndefinedWithNext => {
+                self.next = NextArg::Undefined;
                 vec![]
             }
         }
@@ -118,6 +126,11 @@ pub(crate) fn filter_linker_arg(
         // accepts the synonymous `-u SYM`; used e.g. by cargo-auditable
         // https://github.com/rust-cross/cargo-zigbuild/issues/162
         return FilteredArg::Keep(vec![format!("-Wl,-u,{sym}")]);
+    } else if arg == "-u" {
+        // zig cc doesn't know the separate `-u SYM` form and takes SYM for an
+        // input file; rustc passes `-u __llvm_profile_runtime` with
+        // `-Cprofile-generate`
+        return FilteredArg::UndefinedWithNext;
     }
     if target_info.is_windows_gnu()
         && arg.ends_with(".rlib")
@@ -126,6 +139,11 @@ pub(crate) fn filter_linker_arg(
         return FilteredArg::Skip;
     }
     if target_info.is_windows_gnu() {
+        // rustc's gnullvm targets select libunwind with a clang driver option that zig cc
+        // ignores. The GCC-flavored windows-gnu targets never pass it.
+        if arg == "--unwindlib=libunwind" {
+            return FilteredArg::Keep(vec!["-lunwind".to_string()]);
+        }
         #[allow(clippy::if_same_then_else)]
         if arg == "-lgcc_eh"
             && ((zig_version.major, zig_version.minor) < (0, 14) || target_info.is_i686())
@@ -536,6 +554,30 @@ mod tests {
     }
 
     #[test]
+    fn test_filter_windows_gnu_unwind_library() {
+        let option = "--unwindlib=libunwind";
+        for target in [
+            "aarch64-windows-gnu",
+            "x86_64-windows-gnu",
+            "i686-windows-gnu",
+        ] {
+            assert_eq!(
+                run_filter_one(option, Some(target), (17, 1)),
+                vec!["-lunwind"]
+            );
+        }
+        for target in ["aarch64-linux-gnu", "aarch64-windows-msvc"] {
+            assert_eq!(run_filter_one(option, Some(target), (17, 1)), vec![option]);
+        }
+        for unchanged in ["--unwindlib=none", "-lunwind"] {
+            assert_eq!(
+                run_filter_one(unchanged, Some("x86_64-windows-gnu"), (17, 1)),
+                vec![unchanged]
+            );
+        }
+    }
+
+    #[test]
     fn test_filter_compiler_builtins_removed() {
         for target in &["i686-pc-windows-gnu", "x86_64-pc-windows-gnu"] {
             let result = run_filter_one(
@@ -659,6 +701,19 @@ mod tests {
             (13, 0),
         );
         assert_eq!(result, vec!["-Wl,-undefined=dynamic_lookup"]);
+        // rustc passes `-u SYM` as two args with `-Cprofile-generate`
+        let result = run_filter(
+            &["-u", "__llvm_profile_runtime", "-o", "output"],
+            linux,
+            (13, 0),
+        );
+        assert_eq!(
+            result,
+            vec!["-Wl,-u,__llvm_profile_runtime", "-o", "output"]
+        );
+        // zig cc already accepts the joined form
+        let result = run_filter_one("-u__llvm_profile_runtime", linux, (13, 0));
+        assert_eq!(result, vec!["-u__llvm_profile_runtime"]);
     }
 
     #[test]

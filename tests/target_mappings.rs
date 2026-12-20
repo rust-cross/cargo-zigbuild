@@ -11,7 +11,7 @@ fn list_target_mappings_uses_rustc_and_does_not_build() {
     let fake_rustc = dir.path().join("rustc-target-list");
     fs::write(
         &fake_rustc,
-        "#!/bin/sh\n[ \"$1\" = --print ] && [ \"$2\" = target-list ] || exit 5\nprintf '%s\\n' x86_64-unknown-redox x86_64-unknown-linux-gnu i686-pc-windows-gnu wasm32-wasip1\n",
+        "#!/bin/sh\n[ \"$1\" = --print ] && [ \"$2\" = target-list ] || exit 5\nprintf '%s\\n' x86_64-unknown-redox x86_64-unknown-linux-gnu x86_64-unknown-linux-gnuasan i686-pc-windows-gnu wasm32-wasip1\n",
     )
     .unwrap();
     fs::set_permissions(&fake_rustc, fs::Permissions::from_mode(0o755)).unwrap();
@@ -36,6 +36,7 @@ fn list_target_mappings_uses_rustc_and_does_not_build() {
             "i686-pc-windows-gnu\tx86-windows-gnu\n",
             "wasm32-wasip1\twasm32-wasi.0.1.0\n",
             "x86_64-unknown-linux-gnu\tx86_64-linux-gnu\n",
+            "x86_64-unknown-linux-gnuasan\tx86_64-linux-gnu\n",
         )
     );
 }

@@ -12,7 +12,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use fs_err as fs;
-use target_lexicon::{Architecture, Triple};
+use target_lexicon::Architecture;
 
 use cargo_env::{write_file, write_tbd_files};
 use linker_args::{
@@ -85,7 +85,7 @@ fn target_mappings(rust_targets: &str, zig_version: &semver::Version) -> Vec<(St
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let Ok(triple) = rust_target.parse::<Triple>() else {
+        let Ok(triple) = wrapper::parse_rust_target(rust_target) else {
             continue;
         };
         if let Ok(zig_target) = wrapper::zig_target_triple(

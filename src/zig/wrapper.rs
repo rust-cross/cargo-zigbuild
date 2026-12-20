@@ -98,6 +98,13 @@ fn default_zig_mcpu(
                     _ => "",
                 },
                 // Zig 0.18 also removed soft_float; the target ABI selects it.
+                "armv4t" => {
+                    if new_arm_models {
+                        "armv4t+no_unaligned_access"
+                    } else {
+                        "generic+v4t+soft_float+strict_align"
+                    }
+                }
                 "armv5te" => {
                     if new_arm_models {
                         "armv5te+no_unaligned_access"
@@ -132,6 +139,7 @@ fn default_zig_mcpu(
                 _ => "",
             }
         }
+        OperatingSystem::Darwin(_) if arch == "x86_64h" => "haswell",
         _ => "",
     }
 }
@@ -179,9 +187,7 @@ pub fn prepare_zig_linker_with_cli_config(
         }
         format!(".{abi_suffix}")
     };
-    let triple: Triple = rust_target
-        .parse()
-        .with_context(|| format!("Unsupported Rust target '{rust_target}'"))?;
+    let triple = parse_rust_target(rust_target)?;
     let abi_suffix = if matches!(
         triple.operating_system,
         OperatingSystem::MacOSX { .. } | OperatingSystem::Darwin(_)
@@ -587,6 +593,23 @@ pub fn adjust_canonicalization(p: String) -> String {
     }
 }
 
+/// Parse a Rust target triple. target-lexicon doesn't know the sanitizer
+/// variants of the gnu targets (e.g. `x86_64-unknown-linux-gnuasan`), which
+/// zig builds for like the plain gnu ones.
+pub(crate) fn parse_rust_target(rust_target: &str) -> Result<Triple> {
+    let target = ["asan", "msan", "tsan"]
+        .into_iter()
+        .find_map(|sanitizer| {
+            rust_target
+                .strip_suffix(sanitizer)
+                .filter(|target| target.ends_with("-gnu"))
+        })
+        .unwrap_or(rust_target);
+    target
+        .parse()
+        .with_context(|| format!("Unsupported Rust target '{rust_target}'"))
+}
+
 /// Maps a Rust target's environment to the one zig names it by.
 pub(crate) fn zig_target_env(triple: &Triple) -> Environment {
     match (triple.architecture, triple.environment) {
@@ -632,6 +655,7 @@ pub(crate) fn zig_target_triple(
             let zig_arch = match arch.as_str() {
                 // zig uses _ instead of - in cpu features
                 "arm" => "arm",
+                "armv4t" => "arm",
                 "armv5te" => "arm",
                 "armv7" => "arm",
                 "thumbv7neon" => "arm",
@@ -642,9 +666,20 @@ pub(crate) fn zig_target_triple(
                         "i386"
                     }
                 }
+                "riscv32gc" => "riscv32",
                 "riscv64gc" | "riscv64a23" => "riscv64",
                 "s390x" => "s390x",
                 _ => arch.as_str(),
+            };
+            // Zig 0.14 split powerpc musl into musleabi and musleabihf, and
+            // Rust's powerpc-unknown-linux-musl is hard-float
+            let target_env = if triple.architecture == Architecture::Powerpc
+                && target_env == Environment::Musl
+                && (zig_version.major, zig_version.minor) >= (0, 14)
+            {
+                Environment::Musleabihf
+            } else {
+                target_env
             };
             let mut zig_target_env = target_env.to_string();
 
@@ -673,6 +708,12 @@ pub(crate) fn zig_target_triple(
             format!("{zig_arch}-linux-{zig_target_env}{abi_suffix}")
         }
         OperatingSystem::MacOSX { .. } | OperatingSystem::Darwin(_) => {
+            // x86_64h is x86_64 limited to Haswell and newer, see default_zig_mcpu
+            let arch = if arch == "x86_64h" {
+                "x86_64"
+            } else {
+                arch.as_str()
+            };
             // Zig 0.10.0 switched macOS ABI to none
             // see https://github.com/ziglang/zig/pull/11684
             if *zig_version > semver::Version::new(0, 9, 1) {
@@ -697,7 +738,9 @@ pub(crate) fn zig_target_triple(
         OperatingSystem::Emscripten => {
             format!("{arch}-emscripten{abi_suffix}")
         }
-        OperatingSystem::Wasi => {
+        // zig only ships the preview 1 wasi-libc, and C objects built against
+        // it link into preview 2 components as well
+        OperatingSystem::Wasi | OperatingSystem::WasiP2 => {
             format!("{arch}-wasi{abi_suffix}")
         }
         OperatingSystem::WasiP1 => {
@@ -708,7 +751,7 @@ pub(crate) fn zig_target_triple(
             // maps to zig's maccatalyst target
             format!("{arch}-maccatalyst-none{abi_suffix}")
         }
-        OperatingSystem::Freebsd | OperatingSystem::Netbsd => {
+        OperatingSystem::Freebsd | OperatingSystem::Netbsd | OperatingSystem::Openbsd => {
             let zig_arch = match arch.as_str() {
                 "armv6" => "arm",
                 "armv7" => "arm",
@@ -723,9 +766,6 @@ pub(crate) fn zig_target_triple(
                 arch => arch,
             };
             format!("{zig_arch}-{}", triple.operating_system)
-        }
-        OperatingSystem::Openbsd => {
-            format!("{arch}-openbsd")
         }
         OperatingSystem::Unknown => {
             if triple.architecture == Architecture::Wasm32
@@ -771,6 +811,15 @@ mod tests {
                     "arm",
                     Environment::Musleabihf,
                     format!("{armv6}+{alignment}+vfp2-d32"),
+                ),
+                (
+                    "armv4t",
+                    Environment::Gnueabi,
+                    if zig_version.minor >= 18 {
+                        format!("armv4t+{alignment}")
+                    } else {
+                        format!("generic+v4t+soft_float+{alignment}")
+                    },
                 ),
                 (
                     "armv5te",
@@ -914,7 +963,7 @@ mod tests {
         } else {
             format!(".{abi_suffix}")
         };
-        let triple: Triple = rust_target.parse()?;
+        let triple = parse_rust_target(rust_target)?;
         let target_env = zig_target_env(&triple);
         zig_target_triple(
             rust_target,
@@ -930,6 +979,12 @@ mod tests {
         let cases = [
             // Rust target (with optional glibc suffix), zig version, zig target
             ("x86_64-unknown-linux-gnu", "0.15.2", "x86_64-linux-gnu"),
+            ("x86_64-unknown-linux-gnuasan", "0.17.1", "x86_64-linux-gnu"),
+            (
+                "x86_64-unknown-linux-gnutsan.2.28",
+                "0.17.1",
+                "x86_64-linux-gnu.2.28",
+            ),
             (
                 "x86_64-unknown-linux-gnu.2.36",
                 "0.15.2",
@@ -969,9 +1024,23 @@ mod tests {
                 "0.15.2",
                 "powerpc-linux-gnueabihf",
             ),
+            ("powerpc-unknown-linux-musl", "0.13.0", "powerpc-linux-musl"),
+            (
+                "powerpc-unknown-linux-musl",
+                "0.17.1",
+                "powerpc-linux-musleabihf",
+            ),
+            ("powerpc-unknown-linux-musl", "0.18.0", "powerpc-linux-musl"),
+            (
+                "armv4t-unknown-linux-gnueabi",
+                "0.17.1",
+                "arm-linux-gnueabi",
+            ),
+            ("riscv32gc-unknown-linux-gnu", "0.17.1", "riscv32-linux-gnu"),
             // zig 0.10 switched the macOS abi to none
             ("aarch64-apple-darwin", "0.15.2", "aarch64-macos-none"),
             ("aarch64-apple-darwin", "0.9.1", "aarch64-macos-gnu"),
+            ("x86_64h-apple-darwin", "0.17.1", "x86_64-macos-none"),
             (
                 "aarch64-apple-ios-macabi",
                 "0.15.2",
@@ -982,6 +1051,7 @@ mod tests {
             ("i686-pc-windows-gnu", "0.10.1", "i386-windows-gnu"),
             ("wasm32-wasip1", "0.15.2", "wasm32-wasi.0.1.0"),
             ("wasm32-wasi", "0.15.2", "wasm32-wasi"),
+            ("wasm32-wasip2", "0.17.1", "wasm32-wasi"),
             ("wasm32-unknown-unknown", "0.15.2", "wasm32-freestanding"),
             ("wasm32-unknown-emscripten", "0.15.2", "wasm32-emscripten"),
             ("x86_64-unknown-freebsd", "0.15.2", "x86_64-freebsd"),
@@ -999,6 +1069,8 @@ mod tests {
             ("armv7-unknown-netbsd-eabihf", "0.15.2", "arm-netbsd"),
             ("riscv64gc-unknown-netbsd", "0.15.2", "riscv64-netbsd"),
             ("x86_64-unknown-openbsd", "0.15.2", "x86_64-openbsd"),
+            ("i686-unknown-openbsd", "0.17.1", "x86-openbsd"),
+            ("riscv64gc-unknown-openbsd", "0.17.1", "riscv64-openbsd"),
         ];
 
         for (target, zig_version, expected) in cases {
