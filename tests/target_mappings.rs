@@ -55,6 +55,9 @@ fn list_target_mappings_reports_rustc_failure() {
         .args(["zigbuild", "--list-target-mappings"])
         .env("RUSTC", &fake_rustc)
         .env("CARGO_ZIGBUILD_ZIG_VERSION", "0.17.0")
+        // CI enables backtraces, which anyhow would append to this diagnostic.
+        .env("RUST_BACKTRACE", "0")
+        .env("RUST_LIB_BACKTRACE", "0")
         .output()
         .unwrap();
     assert!(!output.status.success());
