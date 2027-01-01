@@ -81,6 +81,23 @@ on macOS, Windows and Linux you can also install zig from PyPI via `pip3 install
 2. Install Rust target via rustup, for example, `rustup target add aarch64-unknown-linux-gnu`
 3. Run `cargo zigbuild`, for example, `cargo zigbuild --target aarch64-unknown-linux-gnu`
 
+To list cargo-zigbuild's rule-based Rust-to-Zig target translations for your
+installed Zig version, run:
+
+```console
+cargo zigbuild --list-target-mappings
+```
+
+This prints two tab-separated columns (Rust target, Zig target) in alphabetical
+order, using the same mapping code as a build. It checks your local `rustc`
+and Zig versions without building a project. The translated triples are not
+validated against `zig targets`; some may not be supported by that Zig version.
+The list also does not check whether the compiler, SDK, system libraries, or Rust
+target stdlib needed for a particular cross-build are installed. Cargo-zigbuild's
+synthetic `universal2-apple-darwin` target is not listed because it is not a rustc
+target. The listing cannot be combined with build flags such as `--target`
+or `--release`.
+
 ARM Linux builds with Zig 0.10.1 or newer do not modify the Zig installation.
 Older Zig versions require a writable installation if the bundled glibc is missing
 `arm-features.h`, so that `cargo-zigbuild` can apply its compatibility workaround.

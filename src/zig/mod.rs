@@ -6,7 +6,9 @@ mod target_info;
 mod wrapper;
 
 use std::env;
+use std::ffi::OsString;
 use std::process;
+use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use fs_err as fs;
@@ -72,7 +74,69 @@ pub enum Zig {
     },
 }
 
+/// Enumerate target conversions from the installed Rust toolchain without
+/// duplicating the mappings used by the linker wrapper. Rust and Zig may
+/// support different subsets; these are rule-based translations, not
+/// validated Zig targets or a guarantee of cross-compilation.
+fn target_mappings(rust_targets: &str, zig_version: &semver::Version) -> Vec<(String, String)> {
+    let mut mappings = Vec::new();
+    for rust_target in rust_targets
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let Ok(triple) = wrapper::parse_rust_target(rust_target) else {
+            continue;
+        };
+        // target-lexicon 0.13 parses wasip3 as an unknown OS, which would
+        // erroneously list it as freestanding. Do not claim a Preview 3
+        // translation until the shared mapper supports it.
+        if rust_target == "wasm32-wasip3"
+            && triple.operating_system == target_lexicon::OperatingSystem::Unknown
+        {
+            continue;
+        }
+        if let Ok(zig_target) = wrapper::zig_target_triple(
+            rust_target,
+            &triple,
+            wrapper::zig_target_env(&triple),
+            "",
+            zig_version,
+        ) {
+            mappings.push((rust_target.to_owned(), zig_target));
+        }
+    }
+    mappings.sort_unstable();
+    mappings.dedup();
+    mappings
+}
+
 impl Zig {
+    /// Return the Zig version and rule-based Rust-to-Zig target translations.
+    ///
+    /// Does not validate the translated triples against `zig targets`, compile
+    /// a project, or require a Cargo.toml.
+    pub fn target_mappings() -> Result<(semver::Version, Vec<(String, String)>)> {
+        let zig_version = Self::zig_version()?;
+        let rustc = env::var_os("RUSTC")
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| OsString::from("rustc"));
+        let output = Command::new(rustc)
+            .args(["--print", "target-list"])
+            .output()
+            .context("Failed to query rustc --print target-list")?;
+        if !output.status.success() {
+            bail!(
+                "rustc --print target-list failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        let rust_targets = std::str::from_utf8(&output.stdout)
+            .context("rustc --print target-list returned non-UTF-8 output")?;
+        let mappings = target_mappings(rust_targets, &zig_version);
+        Ok((zig_version, mappings))
+    }
+
     /// Execute the underlying zig command
     pub fn execute(&self) -> Result<()> {
         match self {
@@ -492,4 +556,69 @@ pub(crate) fn get_dlltool_name(arch: &Architecture) -> &'static str {
 /// Returns true if found, false otherwise
 pub(crate) fn has_system_dlltool(arch: &Architecture) -> bool {
     which::which(get_dlltool_name(arch)).is_ok()
+}
+
+#[cfg(test)]
+mod target_mapping_tests {
+    use super::*;
+
+    #[test]
+    fn list_mappings_is_sorted_and_uses_the_real_conversion_rules() {
+        let version = semver::Version::parse("0.17.0").unwrap();
+        let rust_targets = "x86_64-unknown-redox\nx86_64-unknown-linux-gnu\n\nwasm32-wasip1\ni686-pc-windows-gnu\narmv7-unknown-linux-gnueabihf\nx86_64-unknown-linux-gnu\n";
+        assert_eq!(
+            target_mappings(rust_targets, &version),
+            vec![
+                (
+                    "armv7-unknown-linux-gnueabihf".into(),
+                    "arm-linux-gnueabihf".into()
+                ),
+                ("i686-pc-windows-gnu".into(), "x86-windows-gnu".into()),
+                ("wasm32-wasip1".into(), "wasm32-wasi.0.1.0".into()),
+                ("x86_64-unknown-linux-gnu".into(), "x86_64-linux-gnu".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn wasi_preview_3_is_not_mislabeled_as_freestanding() {
+        let version = semver::Version::new(0, 17, 0);
+        let targets = "wasm32-wasip1\nwasm32-wasip2\nwasm32-wasip3\nwasm32-unknown-unknown\nwasm64-unknown-unknown\n";
+        assert_eq!(
+            target_mappings(targets, &version),
+            vec![
+                (
+                    "wasm32-unknown-unknown".into(),
+                    "wasm32-freestanding".into()
+                ),
+                ("wasm32-wasip1".into(), "wasm32-wasi.0.1.0".into()),
+                ("wasm32-wasip2".into(), "wasm32-wasi".into()),
+                (
+                    "wasm64-unknown-unknown".into(),
+                    "wasm64-freestanding".into()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn mappings_follow_zig_version_changes() {
+        let targets = "i686-unknown-linux-gnu\naarch64-apple-darwin\n";
+        let old = semver::Version::new(0, 9, 1);
+        let new = semver::Version::new(0, 17, 0);
+        assert_eq!(
+            target_mappings(targets, &old),
+            vec![
+                ("aarch64-apple-darwin".into(), "aarch64-macos-gnu".into()),
+                ("i686-unknown-linux-gnu".into(), "i386-linux-gnu".into()),
+            ]
+        );
+        assert_eq!(
+            target_mappings(targets, &new),
+            vec![
+                ("aarch64-apple-darwin".into(), "aarch64-macos-none".into()),
+                ("i686-unknown-linux-gnu".into(), "x86-linux-gnu".into()),
+            ]
+        );
+    }
 }
