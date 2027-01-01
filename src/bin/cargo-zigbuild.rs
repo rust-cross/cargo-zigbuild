@@ -1,5 +1,6 @@
 use std::env;
 use std::ffi::OsString;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -47,8 +48,8 @@ pub struct BuildArgs {
     #[command(flatten)]
     build: Build,
 
-    /// List the Rust target triples that cargo-zigbuild can translate for the installed Zig version
-    #[arg(long)]
+    /// List rule-based Rust-to-Zig target translations (not validated against `zig targets`)
+    #[arg(long, exclusive = true)]
     list_target_mappings: bool,
 }
 
@@ -116,6 +117,24 @@ where
     args
 }
 
+fn write_target_mappings(
+    writer: &mut impl Write,
+    zig_version: &semver::Version,
+    mappings: &[(String, String)],
+) -> io::Result<()> {
+    let result = (|| {
+        writeln!(writer, "Rust target\tZig target (Zig {zig_version})")?;
+        for (rust_target, zig_target) in mappings {
+            writeln!(writer, "{rust_target}\t{zig_target}")?;
+        }
+        writer.flush()
+    })();
+    match result {
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        result => result,
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     let mut args = env::args();
     let program_path = PathBuf::from(args.next().expect("no program path"));
@@ -148,7 +167,8 @@ fn main() -> anyhow::Result<()> {
         match opt {
             Opt::Build(mut args) => {
                 if args.list_target_mappings {
-                    Zig::print_target_mappings()?;
+                    let (version, mappings) = Zig::target_mappings()?;
+                    write_target_mappings(&mut io::stdout().lock(), &version, &mappings)?;
                 } else {
                     args.build.enable_zig_ar = true;
                     args.build.execute()?;
@@ -311,6 +331,99 @@ mod tests {
                 ..
             }))
         ));
+    }
+
+    #[test]
+    fn listing_rejects_conflicting_build_flags() {
+        for flags in [
+            &["--target", "aarch64-unknown-linux-gnu"][..],
+            &["--release"][..],
+            &["--offline"][..],
+        ] {
+            let mut argv = args(&["cargo-zigbuild", "zigbuild", "--list-target-mappings"]);
+            argv.extend(args(flags));
+            let err = Opt::try_parse_from(argv).unwrap_err();
+            assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+        }
+        let normalized = normalize_global_cargo_args(args(&[
+            "cargo-zigbuild",
+            "--offline",
+            "zigbuild",
+            "--list-target-mappings",
+        ]));
+        assert_eq!(
+            Opt::try_parse_from(normalized).unwrap_err().kind(),
+            clap::error::ErrorKind::ArgumentConflict
+        );
+    }
+
+    #[test]
+    fn listing_accepts_toolchain_selector() {
+        let mut argv = args(&[
+            "cargo-zigbuild",
+            "+stable",
+            "zigbuild",
+            "--list-target-mappings",
+        ]);
+        assert_eq!(take_rustup_toolchain(&mut argv), Some("stable".into()));
+        assert!(matches!(
+            Opt::try_parse_from(normalize_global_cargo_args(argv)),
+            Ok(Opt::Build(BuildArgs {
+                list_target_mappings: true,
+                ..
+            }))
+        ));
+    }
+
+    struct FailingWriter {
+        remaining: usize,
+        kind: io::ErrorKind,
+        flush_fails: bool,
+    }
+
+    impl Write for FailingWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.remaining == 0 {
+                return Err(self.kind.into());
+            }
+            let n = self.remaining.min(buf.len());
+            self.remaining -= n;
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            if self.flush_fails {
+                Err(self.kind.into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[test]
+    fn mapping_output_only_ignores_broken_pipe() {
+        let version = semver::Version::new(0, 17, 0);
+        let mappings = vec![("rust".into(), "zig".into())];
+        let header = "Rust target\tZig target (Zig 0.17.0)\n";
+        let mut output = Vec::new();
+        write_target_mappings(&mut output, &version, &mappings).unwrap();
+        assert_eq!(output, format!("{header}rust\tzig\n").as_bytes());
+
+        for (remaining, flush_fails) in [(0, false), (header.len(), false), (usize::MAX, true)] {
+            for kind in [io::ErrorKind::BrokenPipe, io::ErrorKind::PermissionDenied] {
+                let mut writer = FailingWriter {
+                    remaining,
+                    kind,
+                    flush_fails,
+                };
+                let result = write_target_mappings(&mut writer, &version, &mappings);
+                if kind == io::ErrorKind::BrokenPipe {
+                    assert!(result.is_ok());
+                } else {
+                    assert_eq!(result.unwrap_err().kind(), kind);
+                }
+            }
+        }
     }
 
     #[test]

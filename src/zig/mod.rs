@@ -76,8 +76,8 @@ pub enum Zig {
 
 /// Enumerate target conversions from the installed Rust toolchain without
 /// duplicating the mappings used by the linker wrapper. Rust and Zig may
-/// support different subsets; these are conversions, not a guarantee that a
-/// cross-compilation has all the required SDKs and libraries.
+/// support different subsets; these are rule-based translations, not
+/// validated Zig targets or a guarantee of cross-compilation.
 fn target_mappings(rust_targets: &str, zig_version: &semver::Version) -> Vec<(String, String)> {
     let mut mappings = Vec::new();
     for rust_target in rust_targets
@@ -88,6 +88,14 @@ fn target_mappings(rust_targets: &str, zig_version: &semver::Version) -> Vec<(St
         let Ok(triple) = wrapper::parse_rust_target(rust_target) else {
             continue;
         };
+        // target-lexicon 0.13 parses wasip3 as an unknown OS, which would
+        // erroneously list it as freestanding. Do not claim a Preview 3
+        // translation until the shared mapper supports it.
+        if rust_target == "wasm32-wasip3"
+            && triple.operating_system == target_lexicon::OperatingSystem::Unknown
+        {
+            continue;
+        }
         if let Ok(zig_target) = wrapper::zig_target_triple(
             rust_target,
             &triple,
@@ -104,11 +112,15 @@ fn target_mappings(rust_targets: &str, zig_version: &semver::Version) -> Vec<(St
 }
 
 impl Zig {
-    /// Print target mappings for the Rust toolchain and installed Zig version.
-    /// This command does not compile a project or require a Cargo.toml.
-    pub fn print_target_mappings() -> Result<()> {
+    /// Return the Zig version and rule-based Rust-to-Zig target translations.
+    ///
+    /// Does not validate the translated triples against `zig targets`, compile
+    /// a project, or require a Cargo.toml.
+    pub fn target_mappings() -> Result<(semver::Version, Vec<(String, String)>)> {
         let zig_version = Self::zig_version()?;
-        let rustc = env::var_os("RUSTC").unwrap_or_else(|| OsString::from("rustc"));
+        let rustc = env::var_os("RUSTC")
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| OsString::from("rustc"));
         let output = Command::new(rustc)
             .args(["--print", "target-list"])
             .output()
@@ -116,16 +128,13 @@ impl Zig {
         if !output.status.success() {
             bail!(
                 "rustc --print target-list failed: {}",
-                String::from_utf8_lossy(&output.stderr)
+                String::from_utf8_lossy(&output.stderr).trim()
             );
         }
         let rust_targets = std::str::from_utf8(&output.stdout)
             .context("rustc --print target-list returned non-UTF-8 output")?;
-        println!("Rust target\tZig target (Zig {zig_version})");
-        for (rust_target, zig_target) in target_mappings(rust_targets, &zig_version) {
-            println!("{rust_target}\t{zig_target}");
-        }
-        Ok(())
+        let mappings = target_mappings(rust_targets, &zig_version);
+        Ok((zig_version, mappings))
     }
 
     /// Execute the underlying zig command
@@ -567,6 +576,27 @@ mod target_mapping_tests {
                 ("i686-pc-windows-gnu".into(), "x86-windows-gnu".into()),
                 ("wasm32-wasip1".into(), "wasm32-wasi.0.1.0".into()),
                 ("x86_64-unknown-linux-gnu".into(), "x86_64-linux-gnu".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn wasi_preview_3_is_not_mislabeled_as_freestanding() {
+        let version = semver::Version::new(0, 17, 0);
+        let targets = "wasm32-wasip1\nwasm32-wasip2\nwasm32-wasip3\nwasm32-unknown-unknown\nwasm64-unknown-unknown\n";
+        assert_eq!(
+            target_mappings(targets, &version),
+            vec![
+                (
+                    "wasm32-unknown-unknown".into(),
+                    "wasm32-freestanding".into()
+                ),
+                ("wasm32-wasip1".into(), "wasm32-wasi.0.1.0".into()),
+                ("wasm32-wasip2".into(), "wasm32-wasi".into()),
+                (
+                    "wasm64-unknown-unknown".into(),
+                    "wasm64-freestanding".into()
+                ),
             ]
         );
     }
