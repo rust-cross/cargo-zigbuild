@@ -132,13 +132,14 @@ pub(crate) fn filter_linker_arg(
         // `-Cprofile-generate`
         return FilteredArg::UndefinedWithNext;
     }
-    if target_info.is_windows_gnu()
-        && arg.ends_with(".rlib")
-        && arg.contains("libcompiler_builtins-")
-    {
-        return FilteredArg::Skip;
-    }
     if target_info.is_windows_gnu() {
+        // AArch64 libstd calls __rust_enable_lse, which Zig's compiler-rt doesn't provide.
+        if !target_info.is_aarch64()
+            && arg.ends_with(".rlib")
+            && arg.contains("libcompiler_builtins-")
+        {
+            return FilteredArg::Skip;
+        }
         // rustc's gnullvm targets select libunwind with a clang driver option that zig cc
         // ignores. The GCC-flavored windows-gnu targets never pass it.
         if arg == "--unwindlib=libunwind" {
@@ -599,6 +600,7 @@ mod tests {
             "arm-unknown-linux-gnueabihf",
             "armv7-unknown-linux-gnueabihf",
             "armv7-unknown-linux-musleabi",
+            "aarch64-windows-gnu",
         ] {
             assert_eq!(
                 run_filter_one(arg, Some(target), (17, 0)),
